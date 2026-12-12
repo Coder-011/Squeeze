@@ -9,6 +9,26 @@ object Mp4Time {
 
     fun fromUnixMillis(millis: Long) = millis / 1000 + EPOCH_OFFSET
 
+    private val mark = "app.squeeze.compressed".toByteArray()
+
+    /** Appends an empty-space box that players ignore, so the file can be recognised later. */
+    fun addMark(file: FileChannel) {
+        val box = ByteBuffer.allocate(8 + mark.size)
+        box.putInt(8 + mark.size).put("free".toByteArray()).put(mark).flip()
+        val end = file.size()
+        while (box.hasRemaining()) file.write(box, end + box.position())
+    }
+
+    fun hasMark(file: FileChannel): Boolean {
+        var found = false
+        walk(file, 0, file.size()) { type, body ->
+            if (type == "free" && body + mark.size <= file.size() &&
+                bytes(file, body, mark.size) == ByteBuffer.wrap(mark)
+            ) found = true
+        }
+        return found
+    }
+
     fun read(file: FileChannel): Long? {
         var found: Long? = null
         walk(file, 0, file.size()) { type, body ->

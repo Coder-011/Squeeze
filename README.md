@@ -33,6 +33,7 @@ Updates only install over an older copy when signed with the same key.
 | 12 | HDR video, "Compress anyway" | Labelled HDR; copy still looks HDR; original kept | |
 | 13 | A failed or cancelled item, "Try again" | Runs again | |
 | 14 | Date and time of a compressed video | Same as the original in the gallery | |
+| 15 | Add a Squeeze copy, then an original compressed before | "Made by Squeeze" / "Compressed before"; skipped unless you tap "Compress anyway" | |
 
 ## Limits
 - HDR videos are skipped unless you tap "Compress anyway". HDR10 and HLG are kept as HDR; if that fails,
@@ -46,5 +47,5 @@ Updates only install over an older copy when signed with the same key.
 ## Tested
 - Real phone (CPH2569, Android 15): the owner reported version 1.0 working well.
 - Build machine: the app compiles; bitrate, matching and MP4 date-writing checks pass; signature verifies.
-- Not tested on a device: anything new in 1.1 (HDR compression, SDR conversion, Try again,
-  date and time preservation, the new encoder settings).
+- Not tested on a device: anything new since 1.0 (HDR compression, SDR conversion, Try again,
+  date and time preservation, encoder settings, already-compressed detection).

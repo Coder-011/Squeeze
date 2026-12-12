@@ -5,6 +5,7 @@ import android.content.ContentUris
 import android.content.Context
 import android.content.pm.PackageManager.PERMISSION_GRANTED
 import android.graphics.ImageDecoder
+import android.media.ExifInterface
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
@@ -13,7 +14,9 @@ import android.os.Build
 import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.provider.OpenableColumns
+import java.io.FileInputStream
 import java.security.MessageDigest
+import kotlin.math.abs
 
 data class VideoInfo(
     val width: Int, val height: Int, val durationMs: Long, val fps: Float,
@@ -36,7 +39,9 @@ data class Source(
     /** Set when compressing would lose a feature: the file is left untouched. */
     val skipReason: String?,
     /** Set when the original must never be deleted. */
-    val keepReason: String?
+    val keepReason: String?,
+    /** Set when this file came from Squeeze, or was compressed by it before. */
+    val already: String? = null
 )
 
 fun Context.collectionFor(video: Boolean): Uri =
@@ -136,8 +141,45 @@ fun Context.readSource(picked: Uri): Source {
         ?: column(MediaStore.MediaColumns.DATE_MODIFIED)?.let { it * 1000 }
     val (video, skip) = if (isVideo) readVideo(originalUri(uri), size) else null to photoSkipReason(originalUri(uri), mime)
     if (video?.hdr != null && keepReason == null) keepReason = "HDR originals are always kept"
-    return Source(uri, name, size, isVideo, dateTaken, video, skip, keepReason)
+    val already = when {
+        isSqueezeCopy(originalUri(uri), name, isVideo) -> "Made by Squeeze"
+        hasSqueezeCopy(name, isVideo, video?.durationMs, column(MediaStore.MediaColumns.DATE_TAKEN)) -> "Compressed before"
+        else -> null
+    }
+    return Source(uri, name, size, isVideo, dateTaken, video, skip, keepReason, already)
 }
+
+/** Checks the mark inside the file, then the name, which covers copies made by older versions. */
+private fun Context.isSqueezeCopy(uri: Uri, name: String, video: Boolean): Boolean {
+    val marked = runCatching {
+        if (video) contentResolver.openFileDescriptor(uri, "r")!!.use { descriptor ->
+            FileInputStream(descriptor.fileDescriptor).use { Mp4Time.hasMark(it.channel) }
+        } else contentResolver.openInputStream(uri)!!.use {
+            ExifInterface(it).getAttribute(ExifInterface.TAG_USER_COMMENT)?.contains("app.squeeze") == true
+        }
+    }.getOrDefault(false)
+    return marked || Regex("_squeezed( \\(\\d+\\))?\\.(mp4|heic|jpg)$").containsMatchIn(name)
+}
+
+/** Looks in the Squeeze album for a copy made from this original. */
+private fun Context.hasSqueezeCopy(name: String, video: Boolean, durationMs: Long?, taken: Long?): Boolean = runCatching {
+    val wanted = Regex(Regex.escape(name.substringBeforeLast('.') + "_squeezed") + "( \\(\\d+\\))?\\.(mp4|heic|jpg)")
+    val columns = arrayOf(
+        MediaStore.MediaColumns.DISPLAY_NAME, MediaStore.MediaColumns.DURATION, MediaStore.MediaColumns.DATE_TAKEN
+    )
+    contentResolver.query(
+        collectionFor(video), columns, "${MediaStore.MediaColumns.RELATIVE_PATH}=?", arrayOf("DCIM/Squeeze/"), null
+    )!!.use { c ->
+        var found = false
+        while (!found && c.moveToNext()) {
+            // Length or capture time must agree too, so a reused file name is not mistaken for a copy.
+            val sameContent = if (video) abs(c.getLong(1) - (durationMs ?: 0)) <= 1000
+            else taken == null || c.isNull(2) || abs(c.getLong(2) - taken) <= 2000
+            found = wanted.matches(c.getString(0)) && sameContent
+        }
+        found
+    }
+}.getOrDefault(false)
 
 private fun Context.readVideo(uri: Uri, size: Long): Pair<VideoInfo?, String?> {
     val extractor = MediaExtractor()

@@ -85,7 +85,10 @@ suspend fun Context.compress(item: Item, progress: (Float) -> Unit): Outcome {
                 attempt(MimeTypes.VIDEO_H264, false)
                 note = "HEVC failed on this video, so H.264 was used. "
             }
-            withContext(Dispatchers.IO) { keepRecordingTime(input, temp, source.dateTaken) }
+            withContext(Dispatchers.IO) {
+                keepRecordingTime(input, temp, source.dateTaken)
+                RandomAccessFile(temp, "rw").use { Mp4Time.addMark(it.channel) }
+            }
         } else {
             withContext(Dispatchers.IO) { encodePhoto(source, item.format, item.quality.photoQuality, temp) }
         }
@@ -197,6 +200,7 @@ private fun copyExif(from: ExifInterface, file: File) {
     copiedTags.forEach { tag -> from.getAttribute(tag)?.let { to.setAttribute(tag, it) } }
     // Pixels are already upright after decoding, so the stored orientation is "normal".
     to.setAttribute(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL.toString())
+    to.setAttribute(ExifInterface.TAG_USER_COMMENT, "app.squeeze.compressed")
     to.saveAttributes()
 }
 

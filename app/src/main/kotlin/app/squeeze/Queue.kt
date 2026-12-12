@@ -39,12 +39,18 @@ data class Item(
 ) {
     val name get() = source?.name ?: "Reading..."
     val hdr get() = source?.video?.hdr
-    /** True when the person can still decide whether to compress this HDR video. */
-    val canChooseHdr get() = hdr != null && source?.skipReason == null && status in setOf(Status.READY, Status.SKIPPED)
+    val already get() = source?.already
+    /** True for HDR or already-compressed files that the person can still opt in or out. */
+    val canChoose get() = (hdr != null || already != null) && source?.skipReason == null &&
+        status in setOf(Status.READY, Status.SKIPPED)
     val finished get() = status in setOf(Status.DONE, Status.KEPT, Status.SKIPPED, Status.FAILED, Status.CANCELLED)
 }
 
-private const val HDR_OFF = "HDR video. Skipped unless you choose to compress it."
+private fun skippedMessage(source: Source) = when (source.already) {
+    "Made by Squeeze" -> "This file is already a Squeeze copy. Compressing it again can lose more detail."
+    "Compressed before" -> "A compressed copy of this file is already in the Squeeze album."
+    else -> "HDR video. Skipped unless you choose to compress it."
+}
 
 /** In-memory queue shared by the screen and the service. */
 object Queue {
@@ -67,7 +73,7 @@ object Queue {
 
     fun add(context: Context, uris: List<Uri>) {
         val app = context.applicationContext
-        val known = items.value.filter { !it.finished || it.canChooseHdr }.map { it.picked }.toSet()
+        val known = items.value.filter { !it.finished || it.canChoose }.map { it.picked }.toSet()
         uris.filter { it !in known }.forEach { uri ->
             val item = Item(nextId++, uri)
             items.update { it + item }
@@ -83,14 +89,14 @@ object Queue {
                 runCatching { context.contentResolver.loadThumbnail(source.uri, Size(192, 192), null) }.getOrNull()
             }
             change(id) {
-                // HDR videos wait for an explicit choice.
-                val waiting = source.video?.hdr != null && source.skipReason == null
+                // HDR and already-compressed files wait for an explicit choice.
+                val waiting = (source.video?.hdr != null || source.already != null) && source.skipReason == null
                 it.copy(
                     source = source, thumbnail = thumbnail,
                     status = if (source.skipReason == null && !waiting) Status.READY else Status.SKIPPED,
                     message = when {
                         source.skipReason != null -> source.skipReason
-                        waiting -> HDR_OFF
+                        waiting -> skippedMessage(source)
                         else -> source.keepReason?.let { r -> "Original will not be deleted: $r" }.orEmpty()
                     }
                 )
@@ -100,16 +106,18 @@ object Queue {
         }
     }
 
-    fun chooseHdr(id: Long, compress: Boolean) = change(id) {
-        if (!it.canChooseHdr) return@change it
-        val toSdr = it.source?.video?.canKeepHdr == false
+    fun choose(id: Long, compress: Boolean) = change(id) {
+        val source = it.source
+        if (source == null || !it.canChoose) return@change it
+        val toSdr = it.hdr != null && source.video?.canKeepHdr == false
         it.copy(
             status = if (compress) Status.READY else Status.SKIPPED,
             toSdr = toSdr,
             message = when {
-                !compress -> HDR_OFF
+                !compress -> skippedMessage(source)
                 toSdr -> "This HDR type cannot be kept, so it will become SDR. The original will not be deleted."
-                else -> "HDR will be kept. The original will not be deleted."
+                it.hdr != null -> "HDR will be kept. The original will not be deleted."
+                else -> "Will be compressed again, which can lose a little more detail."
             }
         )
     }

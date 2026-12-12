@@ -344,20 +344,28 @@ private fun ItemCard(item: Item, retry: (toSdr: Boolean) -> Unit) {
                     Text(if (item.status == Status.RUNNING) "Cancel" else "Remove")
                 }
             }
-            item.hdr?.let { type ->
-                Row(Modifier.fillMaxWidth().padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Surface(color = MaterialTheme.colorScheme.tertiary, shape = RoundedCornerShape(8.dp)) {
-                        Text("HDR · $type", Modifier.padding(horizontal = 10.dp, vertical = 4.dp), style = MaterialTheme.typography.labelLarge)
-                    }
-                    Spacer(Modifier.weight(1f))
-                    if (item.canChooseHdr) {
-                        if (item.status == Status.SKIPPED) {
-                            FilledTonalButton({ Queue.chooseHdr(item.id, true) }, Modifier.heightIn(min = 48.dp)) {
-                                Text("Compress anyway")
-                            }
-                        } else {
-                            TextButton({ Queue.chooseHdr(item.id, false) }, Modifier.heightIn(min = 48.dp)) { Text("Skip instead") }
+            val badges = listOfNotNull(item.hdr?.let { "HDR · $it" }, item.already)
+            if (badges.isNotEmpty()) {
+                Row(
+                    Modifier.fillMaxWidth().padding(top = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    badges.forEach {
+                        Surface(color = MaterialTheme.colorScheme.tertiary, shape = RoundedCornerShape(8.dp)) {
+                            Text(it, Modifier.padding(horizontal = 10.dp, vertical = 4.dp), style = MaterialTheme.typography.labelLarge)
                         }
+                    }
+                }
+            }
+            if (item.canChoose) {
+                Row(Modifier.fillMaxWidth().padding(top = 6.dp), horizontalArrangement = Arrangement.End) {
+                    if (item.status == Status.SKIPPED) {
+                        FilledTonalButton({ Queue.choose(item.id, true) }, Modifier.heightIn(min = 48.dp)) {
+                            Text("Compress anyway")
+                        }
+                    } else {
+                        TextButton({ Queue.choose(item.id, false) }, Modifier.heightIn(min = 48.dp)) { Text("Skip instead") }
                     }
                 }
             }
