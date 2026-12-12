@@ -29,17 +29,22 @@ Updates only install over an older copy when signed with the same key.
 | 8 | Low storage (nearly fill the phone) | "Not enough free storage"; originals present | |
 | 9 | Delete ON, decline the prompt | All originals kept, not asked again | |
 | 10 | Delete ON, accept | One prompt per batch; only verified, smaller items deleted | |
-| 11 | HDR, slow-motion and motion photo files | "Skipped" with a reason; original untouched | |
+| 11 | HDR photos, slow-motion and motion photo files | "Skipped" with a reason; original untouched | |
+| 12 | HDR video, "Compress anyway" | Labelled HDR; copy still looks HDR; original kept | |
+| 13 | A failed or cancelled item, "Try again" | Runs again | |
+| 14 | Date and time of a compressed video | Same as the original in the gallery | |
 
 ## Limits
-- HDR, 10-bit, slow-motion, motion photo, RAW and animated files are skipped, not converted.
+- HDR videos are skipped unless you tap "Compress anyway". HDR10 and HLG are kept as HDR; if that fails,
+  "Convert to SDR" is offered. HDR originals are never deleted. HDR10+ and Dolby Vision extra data may be lost.
+- HDR photos, 10-bit SDR video, slow motion, motion photos, RAW and animated files are skipped.
   Detection relies on file markers and has not been tested against OnePlus camera files.
 - Photos are converted to sRGB. Camera maker notes and XMP data are not copied.
 - If HEVC fails, H.264 is used and the item says so.
 - The media library adds ACCESS_NETWORK_STATE (network status only, not internet access).
 
 ## Tested
-- Real phone (CPH2569, Android 15), with the earlier test app only: one gallery-picked video was
-  matched and deleted after confirmation; hardware HEVC encoders are present.
-- Build machine: the app compiles; bitrate and matching rules pass; APK signature verifies.
-- Not tested on any device: everything else in this app, including every row above.
+- Real phone (CPH2569, Android 15): the owner reported version 1.0 working well.
+- Build machine: the app compiles; bitrate, matching and MP4 date-writing checks pass; signature verifies.
+- Not tested on a device: anything new in 1.1 (HDR compression, SDR conversion, Try again,
+  date and time preservation, the new encoder settings).

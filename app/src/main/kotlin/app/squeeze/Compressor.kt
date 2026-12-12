@@ -9,6 +9,7 @@ import android.media.ExifInterface
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
+import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.StatFs
 import android.provider.MediaStore
@@ -18,6 +19,7 @@ import androidx.media3.common.MimeTypes
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.DefaultEncoderFactory
 import androidx.media3.transformer.EditedMediaItem
+import androidx.media3.transformer.EditedMediaItemSequence
 import androidx.media3.transformer.EncoderSelector
 import androidx.media3.transformer.EncoderUtil
 import androidx.media3.transformer.ExportException
@@ -28,6 +30,8 @@ import androidx.media3.transformer.VideoEncoderSettings
 import com.google.common.collect.ImmutableList
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileInputStream
+import java.io.RandomAccessFile
 import kotlin.math.abs
 import kotlin.coroutines.coroutineContext
 import kotlin.coroutines.resume
@@ -62,27 +66,41 @@ suspend fun Context.compress(item: Item, progress: (Float) -> Unit): Outcome {
         var note = ""
         if (source.isVideo) {
             val info = source.video!!
-            val bitrate = targetBitrate(info.width, info.height, info.fps, item.quality, info.videoBitrate)
-            try {
-                transcode(originalUri(source.uri), temp, MimeTypes.VIDEO_H265, bitrate, progress)
-            } catch (e: ExportException) {
+            val bitrate = targetBitrate(info.width, info.height, info.fps, item.quality, info.videoBitrate, info.hdr != null && !item.toSdr)
+            val input = originalUri(source.uri)
+            suspend fun attempt(mime: String, bFrames: Boolean) {
                 temp.delete()
                 progress(0f)
-                transcode(originalUri(source.uri), temp, MimeTypes.VIDEO_H264, bitrate, progress)
+                transcode(input, temp, mime, bitrate, bFrames, item.toSdr, info.hasAudio, progress)
+            }
+            try {
+                try {
+                    attempt(MimeTypes.VIDEO_H265, true)
+                } catch (e: ExportException) {
+                    attempt(MimeTypes.VIDEO_H265, false) // Some encoders refuse B-frames.
+                }
+            } catch (e: ExportException) {
+                // H.264 cannot carry HDR, so there is no fallback for HDR videos.
+                if (info.hdr != null && !item.toSdr) throw e
+                attempt(MimeTypes.VIDEO_H264, false)
                 note = "HEVC failed on this video, so H.264 was used. "
             }
+            withContext(Dispatchers.IO) { keepRecordingTime(input, temp, source.dateTaken) }
         } else {
             withContext(Dispatchers.IO) { encodePhoto(source, item.format, item.quality.photoQuality, temp) }
         }
         coroutineContext.ensureActive()
 
         val problem = withContext(Dispatchers.IO) {
-            if (source.isVideo) checkVideo(source.video!!, temp) else checkPhoto(source, temp)
+            if (source.isVideo) checkVideo(source.video!!, temp, item.toSdr) else checkPhoto(source, temp)
         }
         if (problem != null) return Outcome(Status.FAILED, "${note}Output failed its check ($problem). Original kept.")
         val after = temp.length()
         if (after >= source.size) {
             return Outcome(Status.KEPT, "${note}Result was not smaller, so it was discarded. Original kept.", outputSize = after)
+        }
+        if (source.video?.hdr != null) {
+            note += (if (item.toSdr) "Converted to SDR. " else "HDR kept. ") + "Original not deleted. "
         }
         val saved = withContext(Dispatchers.IO) { publish(source, item.format, temp) }
         val lostLocation = withContext(Dispatchers.IO) { locationLost(source, temp) }
@@ -96,14 +114,23 @@ suspend fun Context.compress(item: Item, progress: (Float) -> Unit): Outcome {
     }
 }
 
-private suspend fun Context.transcode(input: Uri, output: File, mime: String, bitrate: Int, progress: (Float) -> Unit) =
+private suspend fun Context.transcode(
+    input: Uri, output: File, mime: String, bitrate: Int, bFrames: Boolean, toSdr: Boolean, hasAudio: Boolean, progress: (Float) -> Unit
+) =
     coroutineScope {
         val hardwareOnly = EncoderSelector { type ->
             ImmutableList.copyOf(EncoderUtil.getSupportedEncoders(type).filter { it.isHardwareAccelerated })
         }
         val encoders = DefaultEncoderFactory.Builder(this@transcode)
             .setVideoEncoderSelector(hardwareOnly)
-            .setRequestedVideoEncoderSettings(VideoEncoderSettings.Builder().setBitrate(bitrate).build())
+            .setRequestedVideoEncoderSettings(
+                VideoEncoderSettings.Builder()
+                    .setBitrate(bitrate)
+                    // Fewer full frames and, where supported, B-frames: better picture for the same size.
+                    .setiFrameIntervalSeconds(2f)
+                    .apply { if (bFrames) setMaxBFrames(1) }
+                    .build()
+            )
             .setEnableFallback(false) // Never lets resolution be lowered behind our back.
             .build()
         lateinit var transformer: Transformer
@@ -134,7 +161,17 @@ private suspend fun Context.transcode(input: Uri, output: File, mime: String, bi
                     })
                     .build()
                 continuation.invokeOnCancellation { transformer.cancel() }
-                transformer.start(EditedMediaItem.Builder(MediaItem.fromUri(input)).build(), output.path)
+                val media = EditedMediaItem.Builder(MediaItem.fromUri(input)).build()
+                if (toSdr) {
+                    val sequence = if (hasAudio) EditedMediaItemSequence.withAudioAndVideoFrom(listOf(media))
+                    else EditedMediaItemSequence.withVideoFrom(listOf(media))
+                    val composition = Composition.Builder(sequence)
+                        .setHdrMode(Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_OPEN_GL)
+                        .build()
+                    transformer.start(composition, output.path)
+                } else {
+                    transformer.start(media, output.path)
+                }
             }
         } finally {
             poll.cancel()
@@ -233,7 +270,12 @@ private fun Context.checkPhoto(source: Source, out: File): String? = runCatching
     if (same) null else "size in pixels differs"
 }.getOrElse { "it does not open" }
 
-private fun checkVideo(before: VideoInfo, out: File): String? {
+private fun transferOf(extractor: MediaExtractor, retriever: MediaMetadataRetriever): Int =
+    (0 until extractor.trackCount).map { extractor.getTrackFormat(it) }
+        .firstOrNull { it.containsKey(MediaFormat.KEY_COLOR_TRANSFER) }?.getInteger(MediaFormat.KEY_COLOR_TRANSFER)
+        ?: retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_COLOR_TRANSFER)?.toIntOrNull() ?: 0
+
+private fun checkVideo(before: VideoInfo, out: File, toSdr: Boolean): String? {
     val retriever = MediaMetadataRetriever()
     val extractor = MediaExtractor()
     return try {
@@ -251,6 +293,11 @@ private fun checkVideo(before: VideoInfo, out: File): String? {
         }
         val last = (duration - 300).coerceAtLeast(0) * 1000
         when {
+            before.hdr != null && !toSdr && transferOf(extractor, retriever) != before.transfer ->
+                "HDR could not be kept on this phone"
+            toSdr && transferOf(extractor, retriever).let {
+                it == MediaFormat.COLOR_TRANSFER_ST2084 || it == MediaFormat.COLOR_TRANSFER_HLG
+            } -> "conversion to SDR did not happen"
             abs(duration - before.durationMs) > 500 -> "length differs"
             width != before.width || height != before.height -> "resolution differs"
             before.frames > 0 && abs(frames - before.frames) > maxOf(2, before.frames / 50) -> "frame count differs"
@@ -286,6 +333,28 @@ private fun Context.locationLost(source: Source, out: File): Boolean = runCatchi
     }
 }.getOrDefault(true)
 
+/** Copies the recording time into the new MP4, which is where galleries read it from. */
+private fun Context.keepRecordingTime(input: Uri, output: File, fallbackMs: Long?) {
+    val original = runCatching {
+        contentResolver.openFileDescriptor(input, "r")!!.use { descriptor ->
+            FileInputStream(descriptor.fileDescriptor).use { Mp4Time.read(it.channel) }
+        }
+    }.getOrNull()
+    val time = original ?: fallbackMs?.let { Mp4Time.fromUnixMillis(it) } ?: return
+    RandomAccessFile(output, "rw").use { Mp4Time.write(it.channel, time) }
+}
+
+/** Best effort: galleries that sort by file time then show the copy next to the original. */
+private fun Context.keepFileTime(uri: Uri, millis: Long) {
+    runCatching {
+        val path = contentResolver.query(uri, arrayOf(MediaStore.MediaColumns.DATA), null, null, null)!!.use {
+            it.moveToFirst()
+            it.getString(0)
+        }
+        if (File(path).setLastModified(millis)) MediaScannerConnection.scanFile(this, arrayOf(path), null, null)
+    }
+}
+
 /** Adds a new file to DCIM/Squeeze. Android renames on a clash, so nothing is overwritten. */
 private suspend fun Context.publish(source: Source, format: PhotoFormat, file: File): Uri {
     val extension = if (source.isVideo) "mp4" else format.extension
@@ -314,6 +383,7 @@ private suspend fun Context.publish(source: Source, format: PhotoFormat, file: F
         val written = contentResolver.openFileDescriptor(uri, "r")!!.use { it.statSize }
         check(written == file.length()) { "the saved file is incomplete" }
         complete = true
+        source.dateTaken?.let { keepFileTime(uri, it) }
         return uri
     } finally {
         if (!complete) contentResolver.delete(uri, null, null)

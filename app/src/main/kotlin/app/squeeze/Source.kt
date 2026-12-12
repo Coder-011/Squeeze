@@ -17,8 +17,13 @@ import java.security.MessageDigest
 
 data class VideoInfo(
     val width: Int, val height: Int, val durationMs: Long, val fps: Float,
-    val videoBitrate: Int, val frames: Int, val hasAudio: Boolean, val location: String?
-)
+    val videoBitrate: Int, val frames: Int, val hasAudio: Boolean, val location: String?,
+    /** "HDR10", "HLG" or "Dolby Vision"; null for normal video. */
+    val hdr: String?, val transfer: Int
+) {
+    /** Only HDR10 and HLG can be written back as HDR. */
+    val canKeepHdr get() = transfer == MediaFormat.COLOR_TRANSFER_ST2084 || transfer == MediaFormat.COLOR_TRANSFER_HLG
+}
 
 data class Source(
     /** The verified MediaStore item when there is one, otherwise the picked link. */
@@ -121,14 +126,16 @@ fun Context.readSource(picked: Uri): Source {
         keepReason = "location access is off, so preserved location cannot be checked"
     }
     val uri = verified ?: picked
-    val dateTaken = verified?.let {
-        runCatching {
-            contentResolver.query(it, arrayOf(MediaStore.MediaColumns.DATE_TAKEN), null, null, null)!!.use { c ->
-                if (c.moveToFirst() && !c.isNull(0)) c.getLong(0) else null
-            }
-        }.getOrNull()
-    }
+    // Capture time, falling back to the file's last change when none was recorded.
+    fun column(column: String): Long? = runCatching {
+        contentResolver.query(uri, arrayOf(column), null, null, null)!!.use { c ->
+            if (c.moveToFirst() && !c.isNull(0)) c.getLong(0).takeIf { it > 0 } else null
+        }
+    }.getOrNull()
+    val dateTaken = column(MediaStore.MediaColumns.DATE_TAKEN)
+        ?: column(MediaStore.MediaColumns.DATE_MODIFIED)?.let { it * 1000 }
     val (video, skip) = if (isVideo) readVideo(originalUri(uri), size) else null to photoSkipReason(originalUri(uri), mime)
+    if (video?.hdr != null && keepReason == null) keepReason = "HDR originals are always kept"
     return Source(uri, name, size, isVideo, dateTaken, video, skip, keepReason)
 }
 
@@ -157,22 +164,28 @@ private fun Context.readVideo(uri: Uri, size: Long): Pair<VideoInfo?, String?> {
         val audioBitrate = audios.sumOf { it.int(MediaFormat.KEY_BIT_RATE).takeIf { b -> b > 0 } ?: 192_000 }
         val videoBitrate = (size * 8000 / durationMs - audioBitrate).coerceAtLeast(100_000).toInt()
 
-        val transfer = format.int(MediaFormat.KEY_COLOR_TRANSFER)
+        val transfer = format.int(MediaFormat.KEY_COLOR_TRANSFER).takeIf { it > 0 }
+            ?: meta(MediaMetadataRetriever.METADATA_KEY_COLOR_TRANSFER)?.toIntOrNull() ?: 0
         val videoMime = format.getString(MediaFormat.KEY_MIME)!!
         val tenBit = videoMime == MediaFormat.MIMETYPE_VIDEO_HEVC && format.int(MediaFormat.KEY_PROFILE) >= 2
+        val hdr = when {
+            videoMime.contains("dolby") -> "Dolby Vision"
+            transfer == MediaFormat.COLOR_TRANSFER_ST2084 -> "HDR10"
+            transfer == MediaFormat.COLOR_TRANSFER_HLG -> "HLG"
+            else -> null
+        }
         val skip = when {
-            transfer == MediaFormat.COLOR_TRANSFER_ST2084 || transfer == MediaFormat.COLOR_TRANSFER_HLG ||
-                videoMime.contains("dolby") -> "HDR video would lose its HDR. Left untouched."
-            tenBit -> "10-bit video would lose colour depth. Left untouched."
             captureFps > fps * 1.2f || fps > 100f -> "Slow-motion video would lose its slow motion. Left untouched."
             videos.size > 1 || audios.size > 1 -> "This video has extra tracks that would be lost. Left untouched."
+            hdr == null && tenBit -> "10-bit video would lose colour depth. Left untouched."
             else -> null
         }
         val turned = rotation == 90 || rotation == 270
         return VideoInfo(
             if (turned) rawHeight else rawWidth, if (turned) rawWidth else rawHeight,
             durationMs, fps, videoBitrate, frames, audios.isNotEmpty(),
-            meta(MediaMetadataRetriever.METADATA_KEY_LOCATION)
+            meta(MediaMetadataRetriever.METADATA_KEY_LOCATION),
+            hdr, transfer
         ) to skip
     } finally {
         extractor.release()

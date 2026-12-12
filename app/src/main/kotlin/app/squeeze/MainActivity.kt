@@ -292,7 +292,9 @@ private fun Screen(resumed: Boolean, fullAccess: Boolean) {
                     }
                 }
             }
-            items(items, key = { it.id }) { ItemCard(it) }
+            items(items, key = { it.id }) { item ->
+                ItemCard(item) { toSdr -> Queue.retry(context, item.id, quality, format, deleteOriginals, toSdr) }
+            }
         }
     }
 }
@@ -303,7 +305,7 @@ private fun SectionTitle(text: String) {
 }
 
 @Composable
-private fun ItemCard(item: Item) {
+private fun ItemCard(item: Item, retry: (toSdr: Boolean) -> Unit) {
     Card {
         Column(Modifier.padding(14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -342,6 +344,23 @@ private fun ItemCard(item: Item) {
                     Text(if (item.status == Status.RUNNING) "Cancel" else "Remove")
                 }
             }
+            item.hdr?.let { type ->
+                Row(Modifier.fillMaxWidth().padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Surface(color = MaterialTheme.colorScheme.tertiary, shape = RoundedCornerShape(8.dp)) {
+                        Text("HDR · $type", Modifier.padding(horizontal = 10.dp, vertical = 4.dp), style = MaterialTheme.typography.labelLarge)
+                    }
+                    Spacer(Modifier.weight(1f))
+                    if (item.canChooseHdr) {
+                        if (item.status == Status.SKIPPED) {
+                            FilledTonalButton({ Queue.chooseHdr(item.id, true) }, Modifier.heightIn(min = 48.dp)) {
+                                Text("Compress anyway")
+                            }
+                        } else {
+                            TextButton({ Queue.chooseHdr(item.id, false) }, Modifier.heightIn(min = 48.dp)) { Text("Skip instead") }
+                        }
+                    }
+                }
+            }
             if (item.status == Status.RUNNING) {
                 Spacer(Modifier.height(10.dp))
                 if (item.source?.isVideo == true) LinearProgressIndicator({ item.progress }, Modifier.fillMaxWidth())
@@ -349,6 +368,14 @@ private fun ItemCard(item: Item) {
             }
             if (item.message.isNotEmpty() && item.status != Status.RUNNING && item.status != Status.QUEUED) {
                 Text(item.message, Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodySmall)
+            }
+            if (item.status == Status.FAILED || item.status == Status.CANCELLED) {
+                Row(Modifier.padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilledTonalButton({ retry(item.toSdr) }, Modifier.heightIn(min = 48.dp)) { Text("Try again") }
+                    if (item.status == Status.FAILED && item.hdr != null && !item.toSdr) {
+                        OutlinedButton({ retry(true) }, Modifier.heightIn(min = 48.dp)) { Text("Convert to SDR") }
+                    }
+                }
             }
         }
     }

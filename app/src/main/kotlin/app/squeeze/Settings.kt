@@ -18,11 +18,11 @@ enum class PhotoFormat(val label: String, val extension: String, val mime: Strin
  * High is 3.5 Mbps at 1080p30 and 12 Mbps at 4K30. The exponent for size is fitted to those two
  * points; frame rate scales sub-linearly. The result never exceeds the source bitrate.
  */
-fun targetBitrate(width: Int, height: Int, fps: Float, quality: Quality, sourceBitrate: Int): Int {
+fun targetBitrate(width: Int, height: Int, fps: Float, quality: Quality, sourceBitrate: Int, hdr: Boolean = false): Int {
     val sizeExponent = kotlin.math.ln(12.0 / 3.5) / kotlin.math.ln(4.0)
     val size = (width.toDouble() * height / (1920.0 * 1080.0)).pow(sizeExponent)
     val rate = (fps.coerceIn(10f, 120f) / 30.0).pow(0.75)
-    val target = (3_500_000 * size * rate * quality.videoScale).roundToInt()
+    val target = (3_500_000 * size * rate * quality.videoScale * if (hdr) 1.2 else 1.0).roundToInt()
     return if (sourceBitrate > 0) minOf(target, sourceBitrate) else target
 }
 
