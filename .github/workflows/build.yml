@@ -1,5 +1,7 @@
 name: Build APK
 on: [push, workflow_dispatch]
+permissions:
+  contents: write
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -14,3 +16,7 @@ jobs:
         with:
           name: squeeze-apk
           path: app/build/outputs/apk/release/*.apk
+      - name: Attach APK to a draft release (visible to the owner only)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "build-${{ github.run_number }}" app/build/outputs/apk/release/*.apk --draft --target "${{ github.sha }}" --title "Build ${{ github.run_number }}" --notes "Unsigned build output"
