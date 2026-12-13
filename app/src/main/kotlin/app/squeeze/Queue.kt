@@ -33,7 +33,6 @@ data class Item(
     val batch: Int = 0,
     val quality: Quality = Quality.HIGH,
     val format: PhotoFormat = PhotoFormat.HEIC,
-    val deleteOriginal: Boolean = false,
     /** Set when the person chose to compress an HDR video as normal (SDR) video. */
     val toSdr: Boolean = false
 ) {
@@ -47,9 +46,8 @@ data class Item(
 }
 
 private fun skippedMessage(source: Source) = when (source.already) {
-    "Made by Squeeze" -> "This file is already a Squeeze copy. Compressing it again can lose more detail."
-    "Compressed before" -> "A compressed copy of this file is already in the Squeeze album."
-    else -> "HDR video. Skipped unless you choose to compress it."
+    "Compressed before" -> "A compressed copy is already in the Squeeze album."
+    else -> "HDR video. Not compressed unless selected."
 }
 
 /** In-memory queue shared by the screen and the service. */
@@ -59,6 +57,9 @@ object Queue {
     /** Items waiting for Android's delete confirmation. */
     val pendingDelete = MutableStateFlow<List<Long>>(emptyList())
     val notice = MutableStateFlow("")
+
+    /** The switch is read when it matters, so it can be changed during or after a run. */
+    val deleteOriginals = MutableStateFlow(false)
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val checking = Mutex()
@@ -97,7 +98,7 @@ object Queue {
                     message = when {
                         source.skipReason != null -> source.skipReason
                         waiting -> skippedMessage(source)
-                        else -> source.keepReason?.let { r -> "Original will not be deleted: $r" }.orEmpty()
+                        else -> source.keepReason?.let { r -> "Original will be kept: $r." }.orEmpty()
                     }
                 )
             }
@@ -115,15 +116,15 @@ object Queue {
             toSdr = toSdr,
             message = when {
                 !compress -> skippedMessage(source)
-                toSdr -> "This HDR type cannot be kept, so it will become SDR. The original will not be deleted."
-                it.hdr != null -> "HDR will be kept. The original will not be deleted."
-                else -> "Will be compressed again, which can lose a little more detail."
+                toSdr -> "Will be converted to SDR. Original will be kept."
+                it.hdr != null -> "HDR will be preserved. Original will be kept."
+                else -> "Will be compressed again."
             }
         )
     }
 
     /** Runs a failed or cancelled item again, optionally giving up HDR. */
-    fun retry(context: Context, id: Long, quality: Quality, format: PhotoFormat, deleteOriginal: Boolean, toSdr: Boolean) {
+    fun retry(context: Context, id: Long, quality: Quality, format: PhotoFormat, toSdr: Boolean) {
         val item = items.value.find { it.id == id } ?: return
         if (item.status != Status.FAILED && item.status != Status.CANCELLED) return
         if (item.source == null) {
@@ -134,10 +135,10 @@ object Queue {
             return
         }
         change(id) { it.copy(status = Status.READY, progress = 0f, message = "", outputSize = 0, toSdr = toSdr) }
-        start(context, quality, format, deleteOriginal, only = id)
+        start(context, quality, format, only = id)
     }
 
-    fun start(context: Context, quality: Quality, format: PhotoFormat, deleteOriginals: Boolean, only: Long? = null) {
+    fun start(context: Context, quality: Quality, format: PhotoFormat, only: Long? = null) {
         fun chosen(item: Item) = item.status == Status.READY && (only == null || item.id == only)
         if (items.value.none(::chosen)) return
         // A batch lasts until the queue is empty, so items added mid-run join it.
@@ -146,7 +147,7 @@ object Queue {
             list.map {
                 if (!chosen(it)) it else it.copy(
                     status = Status.QUEUED, batch = batch, message = "Waiting",
-                    quality = quality, format = format, deleteOriginal = deleteOriginals
+                    quality = quality, format = format
                 )
             }
         }

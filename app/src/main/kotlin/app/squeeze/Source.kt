@@ -141,12 +141,15 @@ fun Context.readSource(picked: Uri): Source {
         ?: column(MediaStore.MediaColumns.DATE_MODIFIED)?.let { it * 1000 }
     val (video, skip) = if (isVideo) readVideo(originalUri(uri), size) else null to photoSkipReason(originalUri(uri), mime)
     if (video?.hdr != null && keepReason == null) keepReason = "HDR originals are always kept"
+    // Squeeze's own output is never compressed a second time.
+    val ownCopy = isSqueezeCopy(originalUri(uri), name, isVideo)
     val already = when {
-        isSqueezeCopy(originalUri(uri), name, isVideo) -> "Made by Squeeze"
+        ownCopy -> "Already compressed"
         hasSqueezeCopy(name, isVideo, video?.durationMs, column(MediaStore.MediaColumns.DATE_TAKEN)) -> "Compressed before"
         else -> null
     }
-    return Source(uri, name, size, isVideo, dateTaken, video, skip, keepReason, already)
+    val finalSkip = if (ownCopy) "This file is already a compressed copy." else skip
+    return Source(uri, name, size, isVideo, dateTaken, video, finalSkip, keepReason, already)
 }
 
 /** Checks the mark inside the file, then the name, which covers copies made by older versions. */
@@ -158,7 +161,7 @@ private fun Context.isSqueezeCopy(uri: Uri, name: String, video: Boolean): Boole
             ExifInterface(it).getAttribute(ExifInterface.TAG_USER_COMMENT)?.contains("app.squeeze") == true
         }
     }.getOrDefault(false)
-    return marked || Regex("_squeezed( \\(\\d+\\))?\\.(mp4|heic|jpg)$").containsMatchIn(name)
+    return marked || name.contains("squeezed", ignoreCase = true)
 }
 
 /** Looks in the Squeeze album for a copy made from this original. */
@@ -217,9 +220,9 @@ private fun Context.readVideo(uri: Uri, size: Long): Pair<VideoInfo?, String?> {
             else -> null
         }
         val skip = when {
-            captureFps > fps * 1.2f || fps > 100f -> "Slow-motion video would lose its slow motion. Left untouched."
-            videos.size > 1 || audios.size > 1 -> "This video has extra tracks that would be lost. Left untouched."
-            hdr == null && tenBit -> "10-bit video would lose colour depth. Left untouched."
+            captureFps > fps * 1.2f || fps > 100f -> "Slow-motion video is not supported."
+            videos.size > 1 || audios.size > 1 -> "Videos with extra tracks are not supported."
+            hdr == null && tenBit -> "10-bit video is not supported."
             else -> null
         }
         val turned = rotation == 90 || rotation == 270
@@ -237,8 +240,8 @@ private fun Context.readVideo(uri: Uri, size: Long): Pair<VideoInfo?, String?> {
 
 /** Looks for markers of embedded video (motion photo) and HDR gain maps anywhere in the file. */
 private fun Context.photoSkipReason(uri: Uri, mime: String): String? {
-    if (mime == "image/gif") return "Animated images would lose their animation. Left untouched."
-    if (mime.contains("dng") || mime.contains("raw")) return "RAW photos would lose their raw data. Left untouched."
+    if (mime == "image/gif") return "Animated images are not supported."
+    if (mime.contains("dng") || mime.contains("raw")) return "RAW photos are not supported."
 
     var tail = ""
     var offset = 0L
@@ -258,7 +261,7 @@ private fun Context.photoSkipReason(uri: Uri, mime: String): String? {
             tail = text.takeLast(32)
         }
     }
-    if (motion) return "Motion photo would lose its video. Left untouched."
+    if (motion) return "Motion photos are not supported."
     if (Build.VERSION.SDK_INT >= 34) {
         // A tiny decode is enough to see whether Android finds an HDR gain map.
         val small = ImageDecoder.decodeBitmap(ImageDecoder.createSource(contentResolver, uri)) { decoder, info, _ ->
@@ -267,5 +270,5 @@ private fun Context.photoSkipReason(uri: Uri, mime: String): String? {
         }
         hdr = hdr || small.hasGainmap()
     }
-    return if (hdr) "HDR photo would lose its HDR. Left untouched." else null
+    return if (hdr) "HDR photos are not supported." else null
 }

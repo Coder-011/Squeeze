@@ -8,8 +8,8 @@ Compresses videos and photos on Android 13 and later. No internet permission.
 3. On first launch, choose **Allow all** for photos and videos, and allow location and notifications.
 
 ## Build
-Push to GitHub. The "Build APK" workflow runs `gradle :app:assembleRelease` and attaches an
-unsigned APK to a draft release. Sign it with your own key:
+Push to the `app` branch. The "Build APK" workflow builds an unsigned APK and puts it on the
+`apk-build` branch. Sign it with your own key:
 
     zipalign -f -p 4 app-release-unsigned.apk aligned.apk
     apksigner sign --ks squeeze.jks --out Squeeze.apk aligned.apk
@@ -36,6 +36,8 @@ Updates only install over an older copy when signed with the same key.
 | 15 | Add a Squeeze copy, then an original compressed before | "Made by Squeeze" / "Compressed before"; skipped unless you tap "Compress anyway" | |
 
 ## Limits
+- Photos above 40 MP are written tile by tile. If no HEIC passes the picture comparison, JPEG is used.
+- Files that are already Squeeze copies, or have "squeezed" in the name, are not compressed again.
 - HDR videos are skipped unless you tap "Compress anyway". HDR10 and HLG are kept as HDR; if that fails,
   "Convert to SDR" is offered. HDR originals are never deleted. HDR10+ and Dolby Vision extra data may be lost.
 - HDR photos, 10-bit SDR video, slow motion, motion photos, RAW and animated files are skipped.
@@ -45,7 +47,7 @@ Updates only install over an older copy when signed with the same key.
 - The media library adds ACCESS_NETWORK_STATE (network status only, not internet access).
 
 ## Tested
-- Real phone (CPH2569, Android 15): the owner reported version 1.0 working well.
-- Build machine: the app compiles; bitrate, matching and MP4 date-writing checks pass; signature verifies.
-- Not tested on a device: anything new since 1.0 (HDR compression, SDR conversion, Try again,
-  date and time preservation, encoder settings, already-compressed detection).
+- Real phone (CPH2569, Android 15): the owner reported video compression in earlier versions working well.
+- Build machine: the app compiles; bitrate, matching, MP4 date, picture comparison and colour
+  conversion checks pass; signature verifies.
+- Not tested on a device: the new photo encoder and photo checks, the Delete originals button.

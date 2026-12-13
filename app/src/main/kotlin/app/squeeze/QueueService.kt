@@ -93,7 +93,7 @@ class QueueService : Service() {
 
     private fun finishBatch(batch: Int) {
         val done = Queue.items.value.filter { it.batch == batch }
-        val deletable = done.filter { it.deleteOriginal && it.safeToDelete && !it.deleted }.map { it.id }
+        val deletable = done.filter { Queue.deleteOriginals.value && it.safeToDelete && !it.deleted }.map { it.id }
         if (deletable.isNotEmpty()) Queue.pendingDelete.update { (it + deletable).distinct() }
         val saved = done.filter { it.status == Status.DONE }.sumOf { it.source!!.size - it.outputSize }
         val text = if (deletable.isNotEmpty()) "Tap to confirm deleting ${deletable.size} original(s)"

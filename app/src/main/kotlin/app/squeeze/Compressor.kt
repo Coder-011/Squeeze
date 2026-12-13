@@ -36,6 +36,7 @@ import kotlin.math.abs
 import kotlin.coroutines.coroutineContext
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -64,6 +65,8 @@ suspend fun Context.compress(item: Item, progress: (Float) -> Unit): Outcome {
     try {
         temp.delete()
         var note = ""
+        var format = item.format
+        var photoProblem: String? = null
         if (source.isVideo) {
             val info = source.video!!
             val bitrate = targetBitrate(info.width, info.height, info.fps, item.quality, info.videoBitrate, info.hdr != null && !item.toSdr)
@@ -90,24 +93,30 @@ suspend fun Context.compress(item: Item, progress: (Float) -> Unit): Outcome {
                 RandomAccessFile(temp, "rw").use { Mp4Time.addMark(it.channel) }
             }
         } else {
-            withContext(Dispatchers.IO) { encodePhoto(source, item.format, item.quality.photoQuality, temp) }
+            val result = withContext(Dispatchers.IO) {
+                encodeVerifiedPhoto(source, item.format, item.quality.photoQuality, temp, progress)
+            }
+            format = result.first
+            photoProblem = result.second
+            if (format != item.format) note = "Saved as JPEG because HEIC could not be produced reliably. "
         }
         coroutineContext.ensureActive()
 
         val problem = withContext(Dispatchers.IO) {
-            if (source.isVideo) checkVideo(source.video!!, temp, item.toSdr) else checkPhoto(source, temp)
+            if (source.isVideo) checkVideo(source.video!!, temp, item.toSdr) else photoProblem
         }
-        if (problem != null) return Outcome(Status.FAILED, "${note}Output failed its check ($problem). Original kept.")
+        if (problem != null) return Outcome(Status.FAILED, "Quality check failed: $problem. Original kept.")
         val after = temp.length()
         if (after >= source.size) {
-            return Outcome(Status.KEPT, "${note}Result was not smaller, so it was discarded. Original kept.", outputSize = after)
+            return Outcome(Status.KEPT, "${note}The result was not smaller. Original kept.", outputSize = after)
         }
         if (source.video?.hdr != null) {
             note += (if (item.toSdr) "Converted to SDR. " else "HDR kept. ") + "Original not deleted. "
         }
-        val saved = withContext(Dispatchers.IO) { publish(source, item.format, temp) }
+        val saved = withContext(Dispatchers.IO) { publish(source, format, temp) }
         val lostLocation = withContext(Dispatchers.IO) { locationLost(source, temp) }
-        val warning = if (lostLocation) "Location was not preserved, so the original will be kept. " else ""
+        val warning = if (lostLocation) "Location could not be preserved; original will be kept. " else ""
+        source.keepReason?.takeIf { source.video?.hdr == null }?.let { note += "Original will be kept: $it. " }
         return Outcome(
             Status.DONE, note + warning, saved, after,
             safeToDelete = source.keepReason == null && !lostLocation
@@ -225,33 +234,111 @@ private fun Context.exifBlock(from: ExifInterface): ByteArray? {
     }
 }
 
-private fun Context.decode(source: ImageDecoder.Source): Bitmap = ImageDecoder.decodeBitmap(source) { decoder, _, _ ->
-    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-    decoder.setTargetColorSpace(ColorSpace.get(ColorSpace.Named.SRGB))
+private const val LARGE_PHOTO = 40_000_000L
+
+private fun Context.decode(source: ImageDecoder.Source, srgb: Boolean): Bitmap =
+    ImageDecoder.decodeBitmap(source) { decoder, _, _ ->
+        decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+        if (srgb) decoder.setTargetColorSpace(ColorSpace.get(ColorSpace.Named.SRGB))
+    }
+
+/** A reduced copy for comparison, with the true upright size of the full picture. */
+private fun preview(source: ImageDecoder.Source): Pair<Bitmap, Pair<Int, Int>> {
+    var full = 0 to 0
+    val bitmap = ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+        full = info.size.width to info.size.height
+        val scale = minOf(1f, 960f / maxOf(info.size.width, info.size.height))
+        decoder.setTargetSize(
+            maxOf(1, (info.size.width * scale).toInt()), maxOf(1, (info.size.height * scale).toInt())
+        )
+        decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+        decoder.setTargetColorSpace(ColorSpace.get(ColorSpace.Named.SRGB))
+    }
+    return bitmap to full
 }
 
-private fun Context.encodePhoto(source: Source, format: PhotoFormat, quality: Int, out: File) {
+private fun Context.checkPhoto(source: Source, out: File): String? = try {
+    val (before, size) = preview(ImageDecoder.createSource(contentResolver, originalUri(source.uri)))
+    val (after, outputSize) = preview(ImageDecoder.createSource(out))
+    fun Bitmap.pixels() = IntArray(width * height).also { getPixels(it, 0, width, 0, 0, width, height) }
+    when {
+        size != outputSize -> "resolution differs"
+        !picturesMatch(before.pixels(), after.pixels(), before.width, before.height) ->
+            "the picture does not match the original"
+        else -> null
+    }
+} catch (e: Exception) {
+    "the new file does not open"
+} catch (e: OutOfMemoryError) {
+    "not enough memory to open the new file"
+}
+
+/**
+ * Tries HEIC first and accepts a result only after it has been compared with the original.
+ * If no HEIC passes, the photo is written as JPEG, which handles any size.
+ */
+private suspend fun Context.encodeVerifiedPhoto(
+    source: Source, wanted: PhotoFormat, quality: Int, out: File, progress: (Float) -> Unit
+): Pair<PhotoFormat, String?> {
+    val context = coroutineContext
     val input = originalUri(source.uri)
     val exif = readExif(input)
-    val bitmap = decode(ImageDecoder.createSource(contentResolver, input))
-    try {
-        if (bitmap.hasAlpha() && hasTransparency(bitmap)) error("transparency would be lost")
-        if (format == PhotoFormat.JPEG) {
-            out.outputStream().use { check(bitmap.compress(Bitmap.CompressFormat.JPEG, quality, it)) }
-            copyExif(exif, out)
-        } else {
+    var problem: String? = null
+    if (wanted == PhotoFormat.HEIC) {
+        val bitmap = decode(ImageDecoder.createSource(contentResolver, input), srgb = true)
+        try {
+            if (bitmap.hasAlpha() && hasTransparency(bitmap)) return wanted to "transparency would be lost"
             val block = exifBlock(exif)
-            HeifWriter.Builder(out.path, bitmap.width, bitmap.height, HeifWriter.INPUT_MODE_BITMAP)
-                .setQuality(quality).setMaxImages(1).build().use { writer ->
-                    writer.start()
-                    writer.addBitmap(bitmap)
-                    if (block != null) writer.addExifData(0, block, 0, block.size)
-                    writer.stop(60_000)
+            val large = bitmap.width.toLong() * bitmap.height > LARGE_PHOTO
+            val attempts = buildList<() -> Unit> {
+                if (!large) add { encodeHeifWriter(bitmap, out, quality, block) }
+                for (fullRange in listOf(true, false)) add {
+                    encodeTiledHeic(bitmap, out, quality, fullRange, block, { context.ensureActive() }, progress)
                 }
+            }
+            for (attempt in attempts) {
+                context.ensureActive()
+                out.delete()
+                progress(0f)
+                problem = try {
+                    attempt()
+                    checkPhoto(source, out)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    e.message ?: "HEIC encoding failed"
+                } catch (e: OutOfMemoryError) {
+                    "not enough memory"
+                }
+                if (problem == null) return PhotoFormat.HEIC to null
+            }
+        } finally {
+            bitmap.recycle()
         }
+    }
+    context.ensureActive()
+    out.delete()
+    progress(0f)
+    // JPEG keeps the original colour profile.
+    val bitmap = decode(ImageDecoder.createSource(contentResolver, input), srgb = false)
+    try {
+        if (bitmap.hasAlpha() && hasTransparency(bitmap)) return PhotoFormat.JPEG to "transparency would be lost"
+        out.outputStream().use { check(bitmap.compress(Bitmap.CompressFormat.JPEG, quality, it)) }
     } finally {
         bitmap.recycle()
     }
+    copyExif(exif, out)
+    return PhotoFormat.JPEG to checkPhoto(source, out)
+}
+
+private fun encodeHeifWriter(bitmap: Bitmap, out: File, quality: Int, exif: ByteArray?) {
+    HeifWriter.Builder(out.path, bitmap.width, bitmap.height, HeifWriter.INPUT_MODE_BITMAP)
+        .setQuality(quality).setMaxImages(1).build().use { writer ->
+            writer.start()
+            writer.addBitmap(bitmap)
+            if (exif != null) writer.addExifData(0, exif, 0, exif.size)
+            writer.stop(45_000)
+        }
 }
 
 private fun hasTransparency(bitmap: Bitmap): Boolean {
@@ -262,17 +349,6 @@ private fun hasTransparency(bitmap: Bitmap): Boolean {
     }
     return false
 }
-
-private fun Context.checkPhoto(source: Source, out: File): String? = runCatching {
-    val before = decode(ImageDecoder.createSource(contentResolver, originalUri(source.uri)))
-    val width = before.width
-    val height = before.height
-    before.recycle()
-    val after = decode(ImageDecoder.createSource(out))
-    val same = after.width == width && after.height == height
-    after.recycle()
-    if (same) null else "size in pixels differs"
-}.getOrElse { "it does not open" }
 
 private fun transferOf(extractor: MediaExtractor, retriever: MediaMetadataRetriever): Int =
     (0 until extractor.trackCount).map { extractor.getTrackFormat(it) }

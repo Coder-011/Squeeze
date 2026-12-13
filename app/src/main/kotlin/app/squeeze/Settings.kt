@@ -4,9 +4,9 @@ import kotlin.math.pow
 import kotlin.math.roundToInt
 
 enum class Quality(val label: String, val description: String, val videoScale: Double, val photoQuality: Int) {
-    HIGH("High", "Looks like the original. Recommended.", 1.0, 90),
-    BALANCED("Balanced", "Smaller files, slight loss in fine detail.", 0.7, 80),
-    SMALL("Small", "Smallest files. Softness can be visible.", 0.45, 65)
+    HIGH("High", "Visually matches the original", 1.0, 90),
+    BALANCED("Balanced", "Smaller files, slightly less fine detail", 0.7, 80),
+    SMALL("Small", "Smallest files, visible softening possible", 0.45, 65)
 }
 
 enum class PhotoFormat(val label: String, val extension: String, val mime: String) {

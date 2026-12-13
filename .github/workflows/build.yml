@@ -19,7 +19,10 @@ jobs:
         with:
           name: squeeze-apk
           path: app/build/outputs/apk/release/*.apk
-      - name: Attach APK to a draft release (visible to the owner only)
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh release create "build-${{ github.run_number }}" app/build/outputs/apk/release/*.apk --draft --target "${{ github.sha }}" --title "Build ${{ github.run_number }}" --notes "Unsigned build output"
+      - name: Put the APK on the apk-build branch (one commit, replaced each time)
+        run: |
+          mkdir out && cp app/build/outputs/apk/release/*.apk out/ && cd out
+          git init -q -b apk-build
+          git -c user.name=build -c user.email=build@users.noreply.github.com add .
+          git -c user.name=build -c user.email=build@users.noreply.github.com commit -qm "Unsigned APK from ${{ github.sha }}"
+          git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" apk-build

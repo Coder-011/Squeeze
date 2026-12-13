@@ -20,6 +20,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -85,7 +86,7 @@ private fun Screen(resumed: Boolean, fullAccess: Boolean) {
 
     var quality by rememberSaveable { mutableStateOf(Quality.HIGH) }
     var format by rememberSaveable { mutableStateOf(PhotoFormat.HEIC) }
-    var deleteOriginals by rememberSaveable { mutableStateOf(false) }
+    val deleteOriginals by Queue.deleteOriginals.collectAsState()
     var asking by rememberSaveable { mutableStateOf(longArrayOf()) }
 
     val delete = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
@@ -94,9 +95,9 @@ private fun Screen(resumed: Boolean, fullAccess: Boolean) {
             Queue.items.update { list ->
                 list.map { if (it.id in ids) it.copy(deleted = true, safeToDelete = false, message = "Original deleted.") else it }
             }
-            Queue.notice.value = "${ids.size} original(s) deleted."
+            Queue.notice.value = "Originals deleted: ${ids.size}"
         } else {
-            Queue.notice.value = "Deletion declined. All originals were kept."
+            Queue.notice.value = "Deletion cancelled. Originals were kept."
         }
         asking = longArrayOf()
     }
@@ -106,7 +107,10 @@ private fun Screen(resumed: Boolean, fullAccess: Boolean) {
         if (!resumed || pendingDelete.isEmpty() || asking.isNotEmpty()) return@LaunchedEffect
         val safe = items.filter { it.id in pendingDelete && context.stillSafe(it) }
         Queue.pendingDelete.value = emptyList()
-        if (safe.isEmpty()) return@LaunchedEffect
+        if (safe.isEmpty()) {
+            Queue.notice.value = "Files changed since compression. Originals were kept."
+            return@LaunchedEffect
+        }
         asking = safe.map { it.id }.toLongArray()
         val request = MediaStore.createDeleteRequest(context.contentResolver, safe.map { it.source!!.uri }.distinct())
         delete.launch(IntentSenderRequest.Builder(request.intentSender).build())
@@ -159,15 +163,15 @@ private fun Screen(resumed: Boolean, fullAccess: Boolean) {
                     }
                     if (active.isEmpty() || ready > 0) {
                         Button(
-                            onClick = { Queue.start(context, quality, format, deleteOriginals) },
+                            onClick = { Queue.start(context, quality, format) },
                             enabled = ready > 0 && checking == 0,
                             modifier = Modifier.fillMaxWidth().height(60.dp)
                         ) {
                             Text(
                                 when {
-                                    checking > 0 -> "Checking files..."
-                                    ready == 0 -> "Add files to start"
-                                    else -> "Start ($ready ${if (ready == 1) "file" else "files"})"
+                                    checking > 0 -> "Checking files"
+                                    ready == 0 -> "Start"
+                                    else -> "Start ($ready)"
                                 },
                                 style = MaterialTheme.typography.titleMedium
                             )
@@ -186,16 +190,16 @@ private fun Screen(resumed: Boolean, fullAccess: Boolean) {
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             item {
-                Text("Squeeze", style = MaterialTheme.typography.displaySmall, fontWeight = FontWeight.Bold)
+                Text("Squeeze", style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.SemiBold)
                 Text(
-                    "Shrink videos and photos. Same resolution, same frame rate. Copies go to the Squeeze album.",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    "Video and photo compressor",
+                    style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
             if (!fullAccess) item {
                 Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("Allow access to all photos and videos, including location. Without it, originals cannot be deleted and location may be lost.")
+                        Text("Full photo, video and location access is required to delete originals and preserve location.")
                         Row {
                             TextButton({ permissions.launch(allPermissions) }) { Text("Allow") }
                             TextButton({
@@ -210,15 +214,16 @@ private fun Screen(resumed: Boolean, fullAccess: Boolean) {
             item {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     FilledTonalButton(openGallery, Modifier.fillMaxWidth().height(72.dp), shape = RoundedCornerShape(20.dp)) {
-                        Text("+  Choose from gallery", style = MaterialTheme.typography.titleMedium)
+                        Text("Add photos and videos", style = MaterialTheme.typography.titleMedium)
                     }
-                    TextButton(openSystemPicker) { Text("Use the system picker instead") }
+                    TextButton(openSystemPicker) { Text("Use system picker") }
                 }
             }
             item { SectionTitle("Quality") }
             items(Quality.entries) { option ->
                 val selected = quality == option
                 Card(
+                    border = if (selected) BorderStroke(2.dp, MaterialTheme.colorScheme.primary) else null,
                     colors = CardDefaults.cardColors(
                         containerColor = if (selected) MaterialTheme.colorScheme.primaryContainer
                         else MaterialTheme.colorScheme.surfaceContainerLow
@@ -230,7 +235,15 @@ private fun Screen(resumed: Boolean, fullAccess: Boolean) {
                     ) {
                         RadioButton(selected, null)
                         Column(Modifier.padding(start = 14.dp)) {
-                            Text(option.label, style = MaterialTheme.typography.titleMedium)
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(option.label, style = MaterialTheme.typography.titleMedium)
+                                if (option == Quality.HIGH) Surface(
+                                    Modifier.padding(start = 10.dp), shape = RoundedCornerShape(6.dp),
+                                    color = MaterialTheme.colorScheme.primary
+                                ) {
+                                    Text("Recommended", Modifier.padding(horizontal = 8.dp, vertical = 2.dp), style = MaterialTheme.typography.labelMedium)
+                                }
+                            }
                             Text(option.description, style = MaterialTheme.typography.bodyMedium)
                         }
                     }
@@ -244,7 +257,7 @@ private fun Screen(resumed: Boolean, fullAccess: Boolean) {
                             selected = format == option,
                             onClick = { format = option },
                             shape = SegmentedButtonDefaults.itemShape(index, PhotoFormat.entries.size)
-                        ) { Text(if (option == PhotoFormat.HEIC) "HEIC (smaller)" else "JPEG (most compatible)") }
+                        ) { Text(if (option == PhotoFormat.HEIC) "HEIC (smaller)" else "JPEG (compatible)") }
                     }
                 }
             }
@@ -252,19 +265,33 @@ private fun Screen(resumed: Boolean, fullAccess: Boolean) {
                 Card {
                     Row(
                         Modifier.fillMaxWidth()
-                            .toggleable(deleteOriginals, role = Role.Switch) { deleteOriginals = it }.padding(16.dp),
+                            .toggleable(deleteOriginals, role = Role.Switch) { Queue.deleteOriginals.value = it }.padding(16.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(Modifier.weight(1f).padding(end = 12.dp)) {
                             Text("Delete originals", style = MaterialTheme.typography.titleMedium)
                             Text(
-                                "Only after the new file passes its checks and is smaller. Android asks you to confirm.",
+                                "Removes originals only after verification. Android asks for confirmation.",
                                 style = MaterialTheme.typography.bodyMedium
                             )
                         }
                         Switch(deleteOriginals, null)
                     }
                 }
+            }
+            val deletable = items.filter { it.status == Status.DONE && it.safeToDelete && !it.deleted }
+            if (deleteOriginals && active.isEmpty() && items.any { it.status == Status.DONE && !it.deleted }) item {
+                if (deletable.isNotEmpty()) Button(
+                    { Queue.pendingDelete.value = deletable.map { it.id } },
+                    Modifier.fillMaxWidth().height(56.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error, contentColor = MaterialTheme.colorScheme.onError
+                    )
+                ) { Text(if (deletable.size == 1) "Delete 1 original" else "Delete ${deletable.size} originals") }
+                else Text(
+                    "No originals can be deleted. See the note on each file.",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
             if (notice.isNotEmpty()) item {
                 Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)) {
@@ -277,7 +304,7 @@ private fun Screen(resumed: Boolean, fullAccess: Boolean) {
                     if (items.any { it.finished }) TextButton({ Queue.clearFinished() }) { Text("Clear finished") }
                 }
                 if (items.isEmpty()) Text(
-                    "Nothing here yet. Choose some videos or photos.",
+                    "No files added",
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
@@ -287,13 +314,13 @@ private fun Screen(resumed: Boolean, fullAccess: Boolean) {
                 val after = done.sumOf { it.outputSize }
                 Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer)) {
                     Column(Modifier.fillMaxWidth().padding(20.dp)) {
-                        Text("${percentSaved(before, after)}% smaller", style = MaterialTheme.typography.headlineMedium)
-                        Text("${formatSize(before)} → ${formatSize(after)} across ${done.size} file(s)")
+                        Text("${percentSaved(before, after)}% space saved", style = MaterialTheme.typography.headlineMedium)
+                        Text("${formatSize(before)} → ${formatSize(after)} · Files: ${done.size}")
                     }
                 }
             }
             items(items, key = { it.id }) { item ->
-                ItemCard(item) { toSdr -> Queue.retry(context, item.id, quality, format, deleteOriginals, toSdr) }
+                ItemCard(item) { toSdr -> Queue.retry(context, item.id, quality, format, toSdr) }
             }
         }
     }
@@ -328,7 +355,7 @@ private fun ItemCard(item: Item, retry: (toSdr: Boolean) -> Unit) {
                             Status.CHECKING -> "Checking"
                             Status.READY -> "Ready"
                             Status.QUEUED -> "Waiting"
-                            Status.RUNNING -> if (item.source?.isVideo == true) "Compressing ${(item.progress * 100).toInt()}%" else "Compressing"
+                            Status.RUNNING -> if (item.source?.isVideo == true) "Compressing ${(item.progress * 100).toInt()}%" else if (item.progress > 0f) "Compressing ${(item.progress * 100).toInt()}%" else "Compressing"
                             Status.DONE -> "Saved"
                             Status.KEPT -> "Kept original"
                             Status.SKIPPED -> "Skipped"
@@ -371,7 +398,7 @@ private fun ItemCard(item: Item, retry: (toSdr: Boolean) -> Unit) {
             }
             if (item.status == Status.RUNNING) {
                 Spacer(Modifier.height(10.dp))
-                if (item.source?.isVideo == true) LinearProgressIndicator({ item.progress }, Modifier.fillMaxWidth())
+                if (item.source?.isVideo == true || item.progress > 0f) LinearProgressIndicator({ item.progress }, Modifier.fillMaxWidth())
                 else LinearProgressIndicator(Modifier.fillMaxWidth())
             }
             if (item.message.isNotEmpty() && item.status != Status.RUNNING && item.status != Status.QUEUED) {
