@@ -32,10 +32,10 @@ fun encodeTiledHeic(
 
     val candidates = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.filter { info ->
         info.isEncoder && info.isHardwareAccelerated && info.supportedTypes.any { it.equals(HEVC, true) } &&
-            info.getCapabilitiesForType(HEVC).videoCapabilities.isSizeSupported(TILE, TILE)
+            info.getCapabilitiesForType(HEVC).videoCapabilities!!.isSizeSupported(TILE, TILE)
     }
     fun MediaCodecInfo.constantQuality() =
-        getCapabilitiesForType(HEVC).encoderCapabilities.isBitrateModeSupported(EncoderCapabilities.BITRATE_MODE_CQ)
+        getCapabilitiesForType(HEVC).encoderCapabilities!!.isBitrateModeSupported(EncoderCapabilities.BITRATE_MODE_CQ)
     val chosen = candidates.firstOrNull { it.constantQuality() } ?: candidates.firstOrNull()
         ?: error("no hardware HEVC encoder for photo tiles")
 
@@ -50,7 +50,7 @@ fun encodeTiledHeic(
         )
         setInteger(MediaFormat.KEY_COLOR_TRANSFER, MediaFormat.COLOR_TRANSFER_SDR_VIDEO)
         if (chosen.constantQuality()) {
-            val range = chosen.getCapabilitiesForType(HEVC).encoderCapabilities.qualityRange
+            val range = chosen.getCapabilitiesForType(HEVC).encoderCapabilities!!.qualityRange
             setInteger(MediaFormat.KEY_BITRATE_MODE, EncoderCapabilities.BITRATE_MODE_CQ)
             setInteger(MediaFormat.KEY_QUALITY, range.lower + (range.upper - range.lower) * quality / 100)
         } else {
