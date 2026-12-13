@@ -122,6 +122,10 @@ private fun Screen(resumed: Boolean, fullAccess: Boolean) {
     val systemPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia()) {
         Queue.add(context, it)
     }
+    // The Files picker can sort by size, which gallery pickers usually cannot.
+    val files = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) {
+        Queue.add(context, it)
+    }
     val gallery = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         val clip = result.data?.clipData
         val uris: List<Uri> = if (clip != null) List(clip.itemCount) { clip.getItemAt(it).uri }
@@ -216,7 +220,10 @@ private fun Screen(resumed: Boolean, fullAccess: Boolean) {
                     FilledTonalButton(openGallery, Modifier.fillMaxWidth().height(72.dp), shape = RoundedCornerShape(20.dp)) {
                         Text("Add photos and videos", style = MaterialTheme.typography.titleMedium)
                     }
-                    TextButton(openSystemPicker) { Text("Use system picker") }
+                    Row {
+                        TextButton({ files.launch(arrayOf("image/*", "video/*")) }) { Text("Browse by size") }
+                        TextButton(openSystemPicker) { Text("Use system picker") }
+                    }
                 }
             }
             item { SectionTitle("Quality") }

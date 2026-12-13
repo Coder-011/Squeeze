@@ -36,6 +36,7 @@ Updates only install over an older copy when signed with the same key.
 | 15 | Add a Squeeze copy, then an original compressed before | "Made by Squeeze" / "Compressed before"; skipped unless you tap "Compress anyway" | |
 
 ## Limits
+- "Browse by size" opens the Android Files picker. In it, open Videos or Images, then a folder, then Sort by size.
 - Photos above 40 MP are written tile by tile. If no HEIC passes the picture comparison, JPEG is used.
 - Files that are already Squeeze copies, or have "squeezed" in the name, are not compressed again.
 - HDR videos are skipped unless you tap "Compress anyway". HDR10 and HLG are kept as HDR; if that fails,
